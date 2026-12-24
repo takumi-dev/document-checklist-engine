@@ -13,7 +13,8 @@
 <label><input type="checkbox" id="consent">Guardian consent</label>
 <div class="opt">Application settings</div>
 <label><input id="minor" type="checkbox">Applicant is a minor</label>
-<label><input id="reuse" type="checkbox">Let one document cover both checks</label></form></section>
+<label><input id="reuse" type="checkbox">Let one document cover both checks</label>
+<label><input id="conflict" type="checkbox">Conflict preset (require photo ID twice)</label></form></section>
 <section><h2>Your next step</h2><div aria-live="polite" id="result"></div></section></div>
 <div class="source"><div class="row"><strong>TypeScript example</strong><small role="status" id="msg"></small><button id="copy">Copy code</button></div><details id="open"><summary>View code with these settings</summary><textarea id="code" aria-label="Generated code" rows="13" readonly></textarea></details></div>
 <footer><span>Runs locally · Sample data · MIT</span><a href="https://github.com/takumi-dev/document-checklist-engine/blob/main/README.ja.md">日本語ガイド</a></footer></main>
@@ -158,14 +159,25 @@ function evaluateDocuments(input) {
 
 const names={license:'Driver’s license',passport:'Passport',bill:'Utility bill',consent:'Guardian consent'};
 function render(){
- const options={requirements:[{id:'Identity',accept:['license','passport']},{id:'Address',accept:['license','bill']},{id:'Permission',accept:['consent'],when:{minor:true}}],submitted:Object.keys(names).filter(k=>el(k).checked),facts:{minor:el('minor').checked},reuse:el('reuse').checked};
+ const conflict=el('conflict').checked;
+ const requirements=conflict
+  ?[{id:'Identity',accept:['license']},{id:'Local address',accept:['license']},{id:'Permission',accept:['consent'],when:{minor:true}}]
+  :[{id:'Identity',accept:['license','passport']},{id:'Address',accept:['license','bill']},{id:'Permission',accept:['consent'],when:{minor:true}}];
+ const options={requirements,submitted:Object.keys(names).filter(k=>el(k).checked),facts:{minor:el('minor').checked},reuse:el('reuse').checked};
  const r=evaluateDocuments(options);
  const n=r.minimumAdditionalDocuments;
- const plans=r.alternatives.map(p=>p.missing.map(id=>names[id]).join(' + '));
- result.innerHTML=big(r.complete?'Ready to submit':n+' more document'+(n===1?'':'s'),r.complete?'All active checks are covered.':plans.join('  or  '))+
- '<div class="opt">One valid combination</div>'+r.alternatives[0].assignments.map(a=>item(a.requirement,(a.action==='keep'?'✓ ':'Add ')+names[a.document])).join('')+
- r.skipped.map(s=>item(s,'Not required')).join('')+
- '<p class="note">'+(options.reuse?'The license can cover both identity and address.':'Each check needs its own document. A passport frees the license for the address check.')+'</p>';
+ if(r.status==='conflict'){
+  result.innerHTML=big('Policy conflict','Both Identity and Local address require Driver’s license while reuse is disabled.')+
+   '<div class="opt">Why this cannot be solved with another copy</div>'+
+   '<p class="note">Asking for the same document ID twice leaves no distinct choice for the second row. Enable reuse (<code>reuse: true</code>) or accept an alternative document (such as Passport or Utility bill) on one row.</p>'+
+   r.skipped.map(s=>item(s,'Not required')).join('');
+ }else{
+  const plans=r.alternatives.map(p=>p.missing.map(id=>names[id]).join(' + '));
+  result.innerHTML=big(r.complete?'Ready to submit':n+' more document'+(n===1?'':'s'),r.complete?'All active checks are covered.':plans.join('  or  '))+
+  '<div class="opt">One valid combination</div>'+r.alternatives[0].assignments.map(a=>item(a.requirement,(a.action==='keep'?'✓ ':'Add ')+names[a.document])).join('')+
+  r.skipped.map(s=>item(s,'Not required')).join('')+
+  '<p class="note">'+(options.reuse?'The license can cover both identity and address.':'Each check needs its own document. A passport frees the license for the address check.')+'</p>';
+ }
  show("import { evaluateDocuments } from 'document-checklist-engine';\n\nconst result = evaluateDocuments("+JSON.stringify(options,null,2)+");\nconsole.log(result.alternatives);");
 }
 start()
