@@ -8,6 +8,8 @@ Find the smallest sets of missing documents for a conditional checklist.
 
 Imagine a library accepting a license or passport for identity and a license or utility bill for address. If you have only a license, a fixed checklist might ask for a bill. A passport works too, because you can then use the license for address. This solver finds both routes.
 
+![One license, two alternatives. Supply either a utility bill or a passport.](https://raw.githubusercontent.com/takumi-dev/document-checklist-engine/main/docs/playground.png)
+
 ## Quick start
 
 Use Node 22+ and Git with install scripts enabled. The package builds its ESM and TypeScript declarations on install. No runtime dependencies.
