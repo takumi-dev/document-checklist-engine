@@ -17,6 +17,12 @@ const { pathToFileURL } = require('node:url');
     await page.check('#minor');
     await page.getByText('1 more document').waitFor();
     assert.notEqual(await code(), first);
+    await page.locator('#reset').click();
+    await page.check('#conflict');
+    await page.getByText('Policy conflict').waitFor();
+    await page.getByText('reuse is disabled').waitFor();
+    await page.check('#reuse');
+    await page.getByText('Ready to submit').waitFor();
     await page.locator('#copy').click();
     await page
       .locator('#msg')
