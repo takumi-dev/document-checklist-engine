@@ -1,14 +1,16 @@
 # Document Checklist Engine
 
-Find the smallest sets of missing documents for a conditional checklist.
+Compare submitted documents with application requirements. If several combinations work, show applicants their options.
 
 [Try it now](https://takumi-dev.github.io/document-checklist-engine/) · [Copy the example](example/) · [日本語ガイド](README.ja.md) · [MIT](LICENSE)
 
-必要書類の不足と代替の組み合わせを判定。
+## Example · Apply for a library card
 
 Imagine a library accepting a license or passport for identity and a license or utility bill for address. If you have only a license, a fixed checklist might ask for a bill. A passport works too, because you can then use the license for address. This solver finds both routes.
 
 ![One license, two alternatives. Supply either a utility bill or a passport.](https://raw.githubusercontent.com/takumi-dev/document-checklist-engine/main/docs/playground.png)
+
+In the [demo](docs/index.html), select **Toggle document reuse** to see how the result changes. Select **Copy code** to reuse the example.
 
 ## Quick start
 
@@ -18,6 +20,10 @@ Use Node 22+ and Git with install scripts enabled. The package builds its ESM an
 npm install github:takumi-dev/document-checklist-engine#v0.1.0
 ```
 
+To install from a checkout, run `npm ci` and `npm pack` in the repository. In your app, run `npm install /path/to/document-checklist-engine-0.1.0.tgz`.
+
+Show an adult applicant which additional documents are accepted. Change `reuse` to true to let the license cover both requirements.
+
 ```ts
 import { evaluateDocuments } from 'document-checklist-engine';
 
@@ -25,13 +31,33 @@ const result = evaluateDocuments({
   requirements: [
     { id: 'identity', accept: ['license', 'passport'] },
     { id: 'address', accept: ['license', 'bill'] },
-    { id: 'permission', accept: ['consent'], when: { minor: true } }
+    { id: 'permission', accept: ['consent'], when: { minor: true } },
   ],
   submitted: ['license'],
-  facts: { minor: false }
+  facts: { minor: false },
+  reuse: false,
 });
-console.log(result.status, result.alternatives.map(plan => plan.missing));
-// missing [ ['bill'], ['passport'] ]
+const choices = result.alternatives.map(plan => plan.missing.join(' + '));
+console.log(result.status === 'missing' ? choices.join(' / ') : result.status); // => bill / passport
+```
+
+## Distinguish expired and missing documents
+
+The submitted license expired yesterday. Each plan in `alternatives` contains `assignments` linking a `requirement` to a `document`. The `action` tells the applicant to keep an existing document (`keep`), provide a new one (`supply`) or replace it (`renew`).
+
+When `complete` is true, no additional documents are required. `minimumAdditionalDocuments` gives the smallest count and top-level `missing` lists the first plan's documents. Iterate over `alternatives` to show other options.
+
+Save the following block as `example.mts` in your app and run `node example.mts` with Node.js 22.18 or later. The last comment shows the expected output.
+
+```ts
+import { evaluateDocuments } from 'document-checklist-engine';
+
+const result = evaluateDocuments({
+  requirements: [{ id: 'identity', accept: ['license'] }],
+  submitted: [{ id: 'license', expiresOn: '2026-04-30' }],
+  asOf: '2026-05-01',
+});
+console.log(result.status, result.alternatives[0]?.assignments[0]?.action); // => missing renew
 ```
 
 ## How it works

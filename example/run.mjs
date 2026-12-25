@@ -4,10 +4,11 @@ const result = evaluateDocuments({
   requirements: [
     { id: 'identity', accept: ['license', 'passport'] },
     { id: 'address', accept: ['license', 'bill'] },
-    { id: 'permission', accept: ['consent'], when: { minor: true } }
+    { id: 'permission', accept: ['consent'], when: { minor: true } },
   ],
   submitted: ['license'],
-  facts: { minor: false }
+  facts: { minor: false },
+  reuse: false,
 });
-console.log(result.status, result.alternatives.map(plan => plan.missing));
-// missing [ ['bill'], ['passport'] ]
+const choices = result.alternatives.map(plan => plan.missing.join(' + '));
+console.log(result.status === 'missing' ? choices.join(' / ') : result.status);

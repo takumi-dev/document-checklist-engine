@@ -7,7 +7,7 @@ const { pathToFileURL } = require('node:url');
     const page = await browser.newPage({ viewport: { width: 375, height: 820 } });
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
-    await page.goto(pathToFileURL('docs/index.html').href);
+    await page.goto(pathToFileURL('docs/index.html').href + '?lang=en');
     await page.locator('#result .big').waitFor();
     const code = () => page.locator('#code').inputValue();
     const first = await code();
