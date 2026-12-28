@@ -1,0 +1,202 @@
+# Only an explicit dispatch by the repository owner can publish.
+name: Publish to npm
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Reviewed release tag (vMAJOR.MINOR.PATCH)'
+        required: true
+        type: string
+      commit:
+        description: 'Reviewed tag commit SHA (40 hex characters)'
+        required: true
+        type: string
+      sha256:
+        description: 'Approved GitHub Release tarball SHA256 (required to publish)'
+        type: string
+      publish:
+        description: 'Publish to npm (false = verify only)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: npm-publish-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository_owner == 'takumi-dev' && github.actor == 'takumi-dev' && github.triggering_actor == 'takumi-dev' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: '${{ inputs.tag }}'
+      RELEASE_COMMIT: '${{ inputs.commit }}'
+      APPROVED_SHA: '${{ inputs.sha256 }}'
+      DO_PUBLISH: '${{ inputs.publish }}'
+    steps:
+      - name: Validate inputs before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$DO_PUBLISH" == true || -n "$APPROVED_SHA" ]]; then
+            [[ "$APPROVED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          fi
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: '${{ inputs.commit }}'
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm the tag and package identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$RELEASE_COMMIT"
+          test "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" = "$RELEASE_COMMIT"
+          git merge-base --is-ancestor "$RELEASE_COMMIT" refs/remotes/origin/main
+          python3 - <<'PY'
+          import json, os, re
+          p = json.load(open("package.json"))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", p["name"])
+          assert p["name"] == repo.split("/")[-1]
+          assert p["version"] == os.environ["RELEASE_TAG"][1:]
+          assert p["repository"]["url"].removeprefix("git+").removesuffix(".git") == "https://github.com/" + repo
+          assert p.get("private", False) is False
+          assert p.get("license") == "MIT"
+          cfg = p.get("publishConfig", {})
+          assert cfg.get("access", "public") == "public"
+          assert cfg.get("registry", "https://registry.npmjs.org").rstrip("/") == "https://registry.npmjs.org"
+          PY
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Secret scan of reviewed history (no values in logs)
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+          printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gitleaks.toml"
+          touch "$RUNNER_TEMP/empty-ignore"
+          "$RUNNER_TEMP/gitleaks" git --config "$RUNNER_TEMP/gitleaks.toml" --gitleaks-ignore-path "$RUNNER_TEMP/empty-ignore" --ignore-gitleaks-allow --redact=100 --no-banner --log-opts="$RELEASE_COMMIT" . > "$RUNNER_TEMP/scan.log" 2>&1 || { echo "::error::Secret scan failed; review privately."; exit 1; }
+      - name: Run tests and build without publishing credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f package-lock.json ]]; then
+            npm ci --ignore-scripts
+          else
+            node --input-type=commonjs -e 'const p=require("./package.json"); for (const k of ["dependencies","devDependencies","optionalDependencies","peerDependencies"]) if (Object.keys(p[k]||{}).length) throw new Error("Lockfile required")'
+          fi
+          npm test
+          npm run check:examples --if-present
+          npm run build --if-present
+          mkdir -p "$RUNNER_TEMP/packed"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packed"
+      - name: Verify the approved Release tarball against the rebuilt files
+        if: inputs.publish || inputs.sha256 != ''
+        shell: bash
+        env:
+          GH_TOKEN: '${{ github.token }}'
+        run: |
+          set -euo pipefail
+          NAME="$(basename "$GITHUB_REPOSITORY")"
+          VERSION="$(printf '%s' "$RELEASE_TAG" | cut -c2-)"
+          ASSET="$NAME-$VERSION.tgz"
+          export ASSET
+          mkdir -p "$RUNNER_TEMP/approved"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > "$RUNNER_TEMP/release.json"
+          python3 - <<'PY'
+          import json, os
+          r=json.load(open(os.environ["RUNNER_TEMP"]+"/release.json"))
+          assert not r["isDraft"]
+          matches=[a for a in r["assets"] if a["name"]==os.environ["ASSET"]]
+          assert len(matches)==1 and matches[0]["digest"]=="sha256:"+os.environ["APPROVED_SHA"]
+          PY
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$RUNNER_TEMP/approved"
+          echo "$APPROVED_SHA  $RUNNER_TEMP/approved/$ASSET" | sha256sum -c -
+          python3 - <<'PY'
+          import hashlib, os, pathlib, tarfile
+          d=pathlib.Path(os.environ["RUNNER_TEMP"])
+          asset=os.environ["ASSET"]
+          def manifest(archive):
+              result={}
+              total=0
+              with tarfile.open(archive, "r:gz") as tf:
+                  for item in tf:
+                      p=pathlib.PurePosixPath(item.name)
+                      assert p.parts and not p.is_absolute() and p.parts[0]=="package" and ".." not in p.parts
+                      if item.isdir(): continue
+                      assert item.isfile() and item.name not in result
+                      total+=item.size
+                      assert total<=500_000_000
+                      with tf.extractfile(item) as f:
+                          result[item.name]=(item.mode & 0o777, hashlib.file_digest(f,"sha256").hexdigest())
+              assert "package/package.json" in result and "package/README.md" in result
+              return result
+          assert manifest(d/"approved"/asset)==manifest(d/"packed"/asset), "Reviewed archive differs from rebuilt files"
+          print("Approved archive matches rebuilt contents.")
+          PY
+      - name: Scan built archive for secrets (no values in logs)
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/gitleaks" dir --config "$RUNNER_TEMP/gitleaks.toml" --gitleaks-ignore-path "$RUNNER_TEMP/empty-ignore" --ignore-gitleaks-allow --redact=100 --no-banner --max-archive-depth=2 "$RUNNER_TEMP/packed" > "$RUNNER_TEMP/pack-scan.log" 2>&1 || { echo "::error::Archive secret scan failed; review privately."; exit 1; }
+
+  publish:
+    # OIDC is available only to this job, which never runs package scripts.
+    if: inputs.publish && github.repository_owner == 'takumi-dev' && github.actor == 'takumi-dev' && github.triggering_actor == 'takumi-dev' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RELEASE_TAG: '${{ inputs.tag }}'
+      APPROVED_SHA: '${{ inputs.sha256 }}'
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Download the exact reviewed archive and check nonexistence
+        shell: bash
+        env:
+          GH_TOKEN: '${{ github.token }}'
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{64}$ ]]
+          NAME="$(basename "$GITHUB_REPOSITORY")"
+          VERSION="$(printf '%s' "$RELEASE_TAG" | cut -c2-)"
+          ASSET="$NAME-$VERSION.tgz"
+          mkdir -p "$RUNNER_TEMP/publish"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --pattern "$ASSET" --dir "$RUNNER_TEMP/publish"
+          echo "$APPROVED_SHA  $RUNNER_TEMP/publish/$ASSET" | sha256sum -c -
+          export NAME VERSION
+          python3 - <<'PY'
+          import os, urllib.request, urllib.error
+          url="https://registry.npmjs.org/"+os.environ["NAME"]+"/"+os.environ["VERSION"]
+          try:
+              with urllib.request.urlopen(url,timeout=15):
+                  raise SystemExit("Version already exists. Do not republish.")
+          except urllib.error.HTTPError as e:
+              if e.code!=404: raise SystemExit("Registry could not confirm nonexistence.")
+          PY
+      - name: Publish reviewed archive via OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          NAME="$(basename "$GITHUB_REPOSITORY")"
+          VERSION="$(printf '%s' "$RELEASE_TAG" | cut -c2-)"
+          FILE="$RUNNER_TEMP/publish/$NAME-$VERSION.tgz"
+          echo "$APPROVED_SHA  $FILE" | sha256sum -c -
+          npm publish "$FILE" --registry=https://registry.npmjs.org --access public --ignore-scripts --fetch-retries=0
